@@ -144,7 +144,7 @@ function summaryValue(items, key, fallback = 'متعدد') {
 }
 
 export default async function handler(req, res) {
-  if (!allowMethods(req, res, ['GET', 'POST', 'PATCH'])) return;
+  if (!allowMethods(req, res, ['GET', 'POST', 'PATCH', 'DELETE'])) return;
   const uploadedForCleanup = [];
   let orderSaved = false;
   try {
@@ -154,6 +154,27 @@ export default async function handler(req, res) {
     if (req.method === 'GET' && catalogMode === 'public') return await handlePublicCatalog(res, sql);
     if (catalogMode === 'admin' && (req.method === 'GET' || req.method === 'POST' || req.method === 'PATCH')) {
       return await handleCatalogAdmin(req, res, sql);
+    }
+    if (req.method === 'DELETE') {
+      if (!requireAdmin(req, res)) return;
+      if (catalogMode) return sendJson(res, 400, { error: 'مسار الحذف غير صحيح' });
+      try {
+        const body = await readJson(req);
+        const id = positiveId(body?.id);
+        const code = safeText(body?.orderCode, 100);
+        if (!id || !code || body.confirm !== true) {
+          return sendJson(res, 400, { error: 'بيانات حذف الطلب غير صحيحة أو لم يتم تأكيد الحذف' });
+        }
+        const rows = await sql`DELETE FROM public.print_orders
+          WHERE id = ${id} AND order_code = ${code}
+          RETURNING id, order_code`;
+        if (!rows.length) return sendJson(res, 404, { error: 'الطلب غير موجود أو تم حذفه بالفعل' });
+        // Uploaded blobs may be shared between orders; never delete them implicitly.
+        return sendJson(res, 200, { ok: true, order: rows[0] });
+      } catch (error) {
+        console.error('order deletion error', error);
+        return sendJson(res, 500, { error: 'تعذر حذف الطلب. حاول مرة أخرى.' });
+      }
     }
     if (req.method === 'PATCH') return sendJson(res, 400, { error: 'مسار التحديث غير صحيح' });
     if (req.method === 'GET') {
