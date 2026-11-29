@@ -10,6 +10,8 @@ let ordersRefreshTimer=null;
 let ordersLoadInFlight=false;
 let hasInitialOrdersLoad=false;
 let knownOrderCodes=new Set();
+const deletingOrderIds=new Set();
+const deletedOrderIds=new Set();
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const dateText=value=>value?new Date(value).toLocaleString('ar-EG',{dateStyle:'medium',timeStyle:'short'}):'—';
@@ -63,7 +65,7 @@ async function loadOrders({silent=false}={}){
     }
     const data=await response.json();
     if(!response.ok)throw new Error(data.error||'تعذر تحميل الطلبات');
-    const nextOrders=data.orders||[];
+    const nextOrders=(data.orders||[]).filter(order=>!deletedOrderIds.has(String(order.id)));
     const incomingOrders=hasInitialOrdersLoad
       ?nextOrders.filter(order=>order.order_code&&!knownOrderCodes.has(order.order_code))
       :[];
@@ -313,10 +315,46 @@ function renderOrders(){
       (order.notes?'<p class="order-customer-note"><b>ملاحظات عامة:</b> '+esc(order.notes)+'</p>':'')+
       '<div class="admin-order-controls"><label>تحديث الحالة<select class="next-status">'+options+'</select></label><label>السعر النهائي للطلب (جنيه)<input class="quoted-price" type="number" min="0" step="0.01" value="'+(order.quoted_price??'')+'" placeholder="اكتب الإجمالي بعد المراجعة"></label><label class="customer-message">رسالة تظهر للعميل<input class="status-note" maxlength="300" placeholder="مثال: طلبك جاهز للاستلام"></label><button class="btn save-status" type="button">حفظ التحديث</button></div>'+
       '<details class="order-history"><summary>سجل تغييرات الحالة ('+history.length+')</summary><ol>'+timeline+'</ol></details>'+
+      '<div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="btn outline delete-order" style="color:#b91c1c;border-color:#b91c1c" type="button" '+(deletingOrderIds.has(String(order.id))?'disabled':'')+'>'+(deletingOrderIds.has(String(order.id))?'جارٍ الحذف...':'حذف الطلب نهائيًا')+'</button></div>'+
       '</article>';
   }).join('');
   ordersHost.querySelectorAll('.save-status').forEach(button=>button.addEventListener('click',updateStatus));
 }
+ordersHost.addEventListener('click',async event=>{
+  const button=event.target.closest('.delete-order');
+  if(!button)return;
+  const card=button.closest('.admin-order-card');
+  const id=String(card?.dataset.order||'');
+  const order=allOrders.find(item=>String(item.id)===id);
+  if(!order||deletingOrderIds.has(id))return;
+  if(!window.confirm('هل أنت متأكد من حذف الطلب '+order.order_code+' نهائيًا؟ سيختفي من لوحة الإدارة والتتبع ولا يمكن التراجع عن الحذف.'))return;
+  deletingOrderIds.add(id);
+  button.disabled=true;
+  button.textContent='جارٍ الحذف...';
+  const notice=document.getElementById('adminNotice');
+  try{
+    const response=await fetch('/api/orders',{
+      method:'DELETE',headers:{'Content-Type':'application/json'},
+      credentials:'same-origin',
+      body:JSON.stringify({id:order.id,orderCode:order.order_code,confirm:true})
+    });
+    const result=await response.json();
+    if(!response.ok||!result.ok)throw new Error(result.error||'تعذر حذف الطلب');
+    deletedOrderIds.add(id);
+    allOrders=allOrders.filter(item=>String(item.id)!==id);
+    knownOrderCodes.delete(order.order_code);
+    const alertHost=document.getElementById('newOrderAlert');
+    if(alertHost?.textContent.includes(order.order_code))alertHost.hidden=true;
+    notice.textContent='تم حذف الطلب '+order.order_code+' نهائيًا.';
+    await loadOrders({silent:true});
+  }catch(error){
+    notice.textContent=error.message;
+    window.alert(error.message);
+  }finally{
+    deletingOrderIds.delete(id);
+    renderOrders();
+  }
+});
 async function updateStatus(event){
   const card=event.currentTarget.closest('.admin-order-card');
   const button=event.currentTarget;
